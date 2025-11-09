@@ -1,0 +1,310 @@
+from langchain_community.llms import Ollama
+from langchain.chains import RetrievalQA
+from langchain.prompts import PromptTemplate
+import os
+from dotenv import load_dotenv
+import requests
+
+load_dotenv()
+
+class TestCaseGenerator:
+    """Generates test cases using Ollama Mistral and RAG"""
+    
+    def __init__(self):
+        self.ollama_base_url = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434')
+        self.model_name = os.getenv('OLLAMA_MODEL', 'mistral')
+        
+        # Initialize Ollama LLM
+        self.llm = Ollama(
+            base_url=self.ollama_base_url,
+            model=self.model_name,
+            temperature=0.7,
+            timeout=60  # 60 second timeout
+        )
+        
+        # Test case generation prompt
+        self.prompt_template = self._create_prompt_template()
+    
+    def _create_prompt_template(self):
+        """Create prompt template for test case generation"""
+        template = """You are an expert SDET (Software Development Engineer in Test) engineer.
+Your task is to generate comprehensive test cases based on the software requirements provided.
+
+Requirements Context:
+{context}
+
+Specific Requirement to Test:
+{requirement}
+
+Test Case Types to Generate: {test_types}
+Detail Level: {detail_level}
+
+Generate test cases following this structure:
+1. Test Case ID
+2. Test Case Title
+3. Objective/Description
+4. {preconditions}
+5. Test Steps (numbered, clear, and actionable)
+6. Expected Results
+7. {test_data}
+8. Test Type (Functional/Integration/Regression/etc.)
+9. Priority (High/Medium/Low)
+10. Any special notes or considerations
+
+Generate {num_test_cases} test case(s) covering different scenarios including:
+- Happy path (positive scenarios)
+- Negative scenarios (invalid inputs, error conditions)
+- Edge cases and boundary conditions
+- Integration points if applicable
+
+Make the test cases detailed, practical, and executable by a QA engineer.
+
+Test Cases:
+"""
+        
+        return template
+    
+    def check_ollama_connection(self):
+        """Check if Ollama service is running"""
+        try:
+            response = requests.get(f"{self.ollama_base_url}/api/tags")
+            return response.status_code == 200
+        except:
+            return False
+    
+    def generate_test_cases(self, requirements, test_types, detail_level, 
+                          include_test_data=True, include_preconditions=True, 
+                          max_requirements=3, doc_processor=None):
+        """
+        Generate test cases for given requirements using RAG if available
+        
+        Args:
+            requirements: List of requirement dictionaries
+            test_types: List of test case types to generate
+            detail_level: Level of detail (Brief/Standard/Detailed)
+            include_test_data: Whether to include test data
+            include_preconditions: Whether to include preconditions
+            max_requirements: Maximum number of requirements to process
+            doc_processor: DocumentProcessor instance for RAG (optional)
+        
+        Returns:
+            List of generated test cases
+        """
+        test_cases = []
+        
+        # Determine number of test cases based on detail level
+        num_test_cases_map = {
+            'Brief': 1,
+            'Standard': 1,
+            'Detailed': 2
+        }
+        num_test_cases = num_test_cases_map.get(detail_level, 1)
+        
+        # Limit requirements to process (default 3 for faster generation)
+        requirements_to_process = requirements[:max_requirements]
+        
+        print(f"Processing {len(requirements_to_process)} requirements...")
+        
+        # Check if RAG is available
+        use_rag = doc_processor is not None and doc_processor.get_vector_store() is not None
+        if use_rag:
+            print("✅ Using RAG-based context retrieval for intelligent test generation")
+        else:
+            print("⚠️ RAG not available, using direct generation")
+        
+        # Process each requirement
+        for idx, req in enumerate(requirements_to_process, 1):
+            try:
+                print(f"Generating test case {idx}/{len(requirements_to_process)}...")
+                
+                # Build context from requirement
+                requirement_text = req['content'][:500]  # Limit context length
+                
+                # If RAG is available, get similar requirements for context
+                rag_context = ""
+                if use_rag:
+                    try:
+                        similar_docs = doc_processor.query_similar_requirements(requirement_text, k=3)
+                        if similar_docs:
+                            rag_context = "\n\nRelated Requirements for Context:\n"
+                            for i, doc in enumerate(similar_docs, 1):
+                                rag_context += f"\n{i}. {doc.page_content[:200]}..."
+                            print(f"  → Retrieved {len(similar_docs)} related requirements via RAG")
+                    except Exception as e:
+                        print(f"  → RAG retrieval warning: {e}")
+                        rag_context = ""
+                
+                # Prepare prompt variables
+                preconditions_text = "Preconditions/Setup" if include_preconditions else "Preconditions: Not required"
+                test_data_text = "Test Data/Input Values" if include_test_data else "Test Data: As per requirement"
+                
+                # Create the full prompt with RAG context
+                prompt = f"""You are an expert SDET engineer. Generate {num_test_cases} comprehensive test case(s) for this requirement:
+
+REQUIREMENT TO TEST:
+{requirement_text}
+{rag_context}
+
+Test Types to Cover: {", ".join(test_types)}
+
+Format each test case as:
+TEST CASE ID: TC-{idx}
+TITLE: [Brief descriptive title]
+DESCRIPTION: [What functionality to test]
+{preconditions_text}
+STEPS:
+1. [Clear step-by-step instructions]
+2. [Be specific and actionable]
+3. [Include expected behavior at each step]
+EXPECTED RESULT: [What should happen when test passes]
+{test_data_text}
+TEST TYPE: [Select from: {", ".join(test_types)}]
+PRIORITY: [High/Medium/Low based on requirement criticality]
+NOTES: [Any special considerations or dependencies]
+"""
+                
+                # Generate test cases using Ollama with timeout
+                try:
+                    response = self.llm.invoke(prompt)
+                    
+                    # Add to test cases list
+                    if response and len(response.strip()) > 0:
+                        test_cases.append(response)
+                        print(f"✓ Generated test case {idx}")
+                    else:
+                        print(f"✗ Empty response for requirement {idx}")
+                        
+                except Exception as llm_error:
+                    print(f"✗ LLM error for requirement {idx}: {llm_error}")
+                    # Add a basic test case as fallback
+                    fallback_tc = f"""TEST CASE ID: TC-{idx}
+TITLE: Test {req.get('sheet', 'Requirement')} 
+DESCRIPTION: Verify the requirement functionality
+STEPS:
+1. Review requirement details
+2. Execute test scenario
+3. Verify results
+EXPECTED RESULT: Requirement should be satisfied
+TYPE: {test_types[0] if test_types else 'Functional'}
+PRIORITY: Medium
+NOTE: Auto-generated fallback (LLM timeout)"""
+                    test_cases.append(fallback_tc)
+                
+            except Exception as e:
+                print(f"Error generating test case for requirement {idx}: {e}")
+                continue
+        
+        print(f"Completed! Generated {len(test_cases)} test cases.")
+        return test_cases
+    
+    def generate_test_cases_with_rag(self, doc_processor, requirements, test_types, 
+                                    detail_level, include_test_data=True, 
+                                    include_preconditions=True, max_requirements=3):
+        """
+        Generate test cases using RAG (Retrieval-Augmented Generation)
+        
+        Args:
+            doc_processor: DocumentProcessor instance with vector store
+            requirements: List of requirement dictionaries
+            test_types: List of test case types to generate
+            detail_level: Level of detail
+            include_test_data: Whether to include test data
+            include_preconditions: Whether to include preconditions
+            max_requirements: Maximum number of requirements to process
+        
+        Returns:
+            List of generated test cases
+        """
+        vector_store = doc_processor.get_vector_store()
+        
+        if vector_store is None:
+            print("⚠️ Vector store not available, falling back to standard generation")
+            return self.generate_test_cases(
+                requirements, test_types, detail_level, 
+                include_test_data, include_preconditions, max_requirements
+            )
+        
+        print(f"✅ Using RAG-powered generation with vector store")
+        
+        test_cases = []
+        
+        # Determine number of test cases based on detail level
+        num_test_cases_map = {
+            'Brief': 1,
+            'Standard': 1,
+            'Detailed': 2
+        }
+        num_test_cases = num_test_cases_map.get(detail_level, 1)
+        
+        # Limit requirements to process
+        requirements_to_process = requirements[:max_requirements]
+        print(f"Processing {len(requirements_to_process)} requirements with RAG...")
+        
+        # Generate test cases with RAG
+        for idx, req in enumerate(requirements_to_process, 1):
+            try:
+                print(f"Generating test case {idx}/{len(requirements_to_process)} using RAG...")
+                
+                # Get requirement content
+                requirement_text = req['content'][:500]
+                
+                # Prepare prompt variables
+                preconditions_text = "Preconditions/Setup" if include_preconditions else ""
+                test_data_text = "Test Data/Input Values" if include_test_data else ""
+                
+                # Create query for RAG
+                query = f"""You are an expert SDET engineer. Generate {num_test_cases} comprehensive test case(s) for this requirement:
+
+REQUIREMENT:
+{requirement_text}
+
+Test Types to Cover: {', '.join(test_types)}
+Detail Level: {detail_level}
+
+Format each test case as:
+TEST CASE ID: TC-{idx}
+TITLE: [Brief descriptive title]
+DESCRIPTION: [What functionality to test]
+{preconditions_text}
+STEPS:
+1. [Clear actionable step]
+2. [Another specific step]
+3. [Final step with verification]
+EXPECTED RESULT: [What should happen when test passes]
+{test_data_text}
+TEST TYPE: [Select from: {", ".join(test_types)}]
+PRIORITY: [High/Medium/Low]
+"""
+                
+                # Use RAG chain to generate with context
+                retriever = vector_store.as_retriever(search_kwargs={"k": 3})
+                qa_chain = RetrievalQA.from_chain_type(
+                    llm=self.llm,
+                    chain_type="stuff",
+                    retriever=retriever
+                )
+                
+                response = qa_chain.invoke({"query": query})
+                
+                if response and 'result' in response and len(response['result'].strip()) > 0:
+                    test_cases.append(response['result'])
+                    print(f"✓ Generated test case {idx} with RAG context")
+                else:
+                    print(f"✗ Empty RAG response for requirement {idx}")
+                    
+            except Exception as e:
+                print(f"✗ RAG generation error for requirement {idx}: {e}")
+                # Fallback to non-RAG generation for this requirement
+                try:
+                    fallback_tc = self.generate_test_cases(
+                        [req], test_types, detail_level,
+                        include_test_data, include_preconditions, 1
+                    )
+                    if fallback_tc:
+                        test_cases.extend(fallback_tc)
+                        print(f"✓ Used fallback generation for requirement {idx}")
+                except:
+                    continue
+        
+        print(f"Completed RAG generation! Generated {len(test_cases)} test cases.")
+        return test_cases
