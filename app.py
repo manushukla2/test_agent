@@ -4,6 +4,8 @@ from pathlib import Path
 import os
 from test_case_generator import TestCaseGenerator
 from document_processor import DocumentProcessor
+from excel_exporter import TestCaseExcelExporter
+from datetime import datetime
 
 # Page configuration
 st.set_page_config(
@@ -83,8 +85,6 @@ def main():
     
     # Header
     st.markdown('<h1 class="main-header">🧪 AI-Powered Test Case Generator</h1>', unsafe_allow_html=True)
-    st.markdown("### Upload your SRS documents and let RAG-powered AI generate comprehensive test cases like an SDET engineer")
-    st.info("🔬 **RAG-Powered**: Uses Retrieval-Augmented Generation for context-aware, intelligent test case creation")
     
     # Sidebar
     with st.sidebar:
@@ -134,8 +134,8 @@ def main():
         # Test case generation options
         st.subheader("Test Case Options")
         
-        use_rag = st.checkbox("🔬 Use RAG for Context-Aware Generation", value=True, 
-                             help="RAG retrieves relevant context from all requirements for smarter test cases.")
+        # RAG is always enabled by default (hidden from UI)
+        use_rag = True
         
         test_types = st.multiselect(
             "Test Case Types",
@@ -143,22 +143,20 @@ def main():
             default=["Functional", "Integration", "Negative"]
         )
         
-        test_detail_level = st.select_slider(
-            "Detail Level",
-            options=["Brief", "Standard", "Detailed"],
-            value="Brief"
-        )
+        # Detail level is always set to Standard (hidden from UI)
+        test_detail_level = "Standard"
         
         num_requirements = st.slider(
-            "Number of Requirements",
+            "Number of Test Cases",
             min_value=1,
-            max_value=10,
-            value=3,
-            help="How many requirements to process (fewer = faster)"
+            max_value=20,
+            value=10,
+            help="How many test cases to generate (fewer = faster)"
         )
         
-        include_test_data = st.checkbox("Include Test Data", value=True)
-        include_preconditions = st.checkbox("Include Preconditions", value=True)
+        # Always include test data and preconditions (hidden from UI)
+        include_test_data = True
+        include_preconditions = True
         
         st.markdown("---")
         st.info("💡 **Tip**: Upload CSV files that contain your SRS requirements")
@@ -237,36 +235,27 @@ def main():
         progress_text = st.empty()
         progress_bar = st.progress(0)
         
-        with st.spinner("🤖 AI is generating test cases like an SDET engineer..."):
+        with st.spinner("🤖 AI is generating test cases in batch mode..."):
             try:
                 # Get all requirements from processed documents
                 requirements = st.session_state.doc_processor.get_all_requirements()
+                detected_structure = st.session_state.doc_processor.detected_structure
                 
-                progress_text.text(f"Found {len(requirements)} total requirements. Processing {num_requirements}...")
+                progress_text.text(f"Found {len(requirements)} requirements. Generating {num_requirements} test cases...")
                 progress_bar.progress(10)
                 
-                # Generate test cases with or without RAG
-                if use_rag and st.session_state.doc_processor.get_vector_store() is not None:
-                    progress_text.text("Using RAG for intelligent test case generation...")
-                    test_cases = st.session_state.test_generator.generate_test_cases_with_rag(
-                        doc_processor=st.session_state.doc_processor,
-                        requirements=requirements,
-                        test_types=test_types,
-                        detail_level=test_detail_level,
-                        include_test_data=include_test_data,
-                        include_preconditions=include_preconditions,
-                        max_requirements=num_requirements
-                    )
-                else:
-                    progress_text.text("Generating test cases (fast mode)...")
-                    test_cases = st.session_state.test_generator.generate_test_cases(
-                        requirements=requirements,
-                        test_types=test_types,
-                        detail_level=test_detail_level,
-                        include_test_data=include_test_data,
-                        include_preconditions=include_preconditions,
-                        max_requirements=num_requirements
-                    )
+                # Use BATCH generation for speed (10+ test cases in ~30-60s)
+                progress_text.text(f"🚀 Batch generating {num_requirements} test cases...")
+                progress_bar.progress(30)
+                
+                test_cases = st.session_state.test_generator.generate_batch_test_cases(
+                    requirements=requirements,
+                    num_test_cases=num_requirements,
+                    test_types=test_types,
+                    detected_structure=detected_structure,
+                    include_preconditions=include_preconditions,
+                    include_test_data=include_test_data
+                )
                 
                 progress_bar.progress(100)
                 progress_text.text("✅ Generation complete!")
@@ -278,14 +267,33 @@ def main():
                     st.success(f"✅ Generated {len(test_cases)} test cases successfully!")
                     display_test_cases(test_cases)
                     
-                    # Download option
-                    test_cases_text = "\n\n".join([f"Test Case #{idx}\n{tc}" for idx, tc in enumerate(test_cases, 1)])
-                    st.download_button(
-                        label="📥 Download Test Cases",
-                        data=test_cases_text,
-                        file_name="generated_test_cases.txt",
-                        mime="text/plain"
-                    )
+                    # Create two columns for download buttons
+                    col_download1, col_download2 = st.columns(2)
+                    
+                    with col_download1:
+                        # Text download
+                        test_cases_text = "\n\n".join([f"Test Case #{idx}\n{tc}" for idx, tc in enumerate(test_cases, 1)])
+                        st.download_button(
+                            label="📄 Download as Text",
+                            data=test_cases_text,
+                            file_name="test_cases.txt",
+                            mime="text/plain",
+                            use_container_width=True
+                        )
+                    
+                    with col_download2:
+                        # Excel download with formatting (pass selected test types)
+                        exporter = TestCaseExcelExporter()
+                        excel_file = exporter.export_to_excel(test_cases, selected_test_types=test_types)
+                        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                        
+                        st.download_button(
+                            label="📥 Download as Excel (Formatted)",
+                            data=excel_file,
+                            file_name=f"test_cases_{timestamp}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            use_container_width=True
+                        )
                 else:
                     st.warning("No test cases were generated. Please check your SRS documents.")
                     
@@ -295,14 +303,6 @@ def main():
     
     elif generate_button and not uploaded_files:
         st.warning("⚠️ Please upload SRS documents first!")
-    
-    # Footer
-    st.markdown("---")
-    st.markdown("""
-        <div style='text-align: center; color: #666;'>
-            <p>Powered by Ollama Mistral + LangChain RAG | Built with ❤️ for SDET Engineers</p>
-        </div>
-    """, unsafe_allow_html=True)
 
 if __name__ == "__main__":
     main()
