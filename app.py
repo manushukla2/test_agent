@@ -106,6 +106,26 @@ def main():
             vector_store = st.session_state.doc_processor.get_vector_store()
             if vector_store is not None:
                 st.success("🧠 RAG Enabled (Context-Aware)")
+                
+                # Display metadata if available
+                metadata = st.session_state.doc_processor.load_metadata()
+                if metadata:
+                    with st.expander("📊 Knowledge Base Info"):
+                        st.write(f"**Created:** {metadata.get('created_at', 'N/A')}")
+                        st.write(f"**Requirements:** {metadata.get('num_requirements', 'N/A')}")
+                        st.write(f"**Chunks:** {metadata.get('num_chunks', 'N/A')}")
+                        st.write(f"**Format:** {', '.join(metadata.get('detected_structure', {}).get('columns', []))[:100]}...")
+                    
+                    # Force rebuild button
+                    if st.button("🔄 Force Rebuild Embeddings", help="Rebuild vector store even if content matches"):
+                        import shutil
+                        vector_store_path = st.session_state.doc_processor.vector_store_path
+                        if os.path.exists(vector_store_path):
+                            shutil.rmtree(vector_store_path, ignore_errors=True)
+                            os.makedirs(vector_store_path, exist_ok=True)
+                        st.session_state.srs_processed = False
+                        st.success("✅ Cache cleared! Upload your files again to rebuild.")
+                        st.experimental_rerun()
             else:
                 st.warning("⚡ RAG Disabled (Direct Mode)")
         

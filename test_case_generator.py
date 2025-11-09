@@ -72,6 +72,97 @@ Test Cases:
         except:
             return False
     
+    def _create_adaptive_prompt(self, detected_structure, requirement_text, test_types, 
+                               num_test_cases, idx, include_preconditions, include_test_data):
+        """
+        Create adaptive prompt based on detected SRS structure
+        Works with any SRS format
+        
+        Args:
+            detected_structure: Dictionary with detected structure from DocumentProcessor
+            requirement_text: The requirement content
+            test_types: Types of tests to generate
+            num_test_cases: Number of test cases to generate
+            idx: Test case index
+            include_preconditions: Whether to include preconditions
+            include_test_data: Whether to include test data
+            
+        Returns:
+            Adaptive prompt string
+        """
+        field_mapping = detected_structure.get('field_mapping', {})
+        
+        # Build adaptive context based on available fields
+        available_context = []
+        
+        if 'id' in field_mapping:
+            available_context.append(f"- Requirement has ID field: {field_mapping['id']}")
+        
+        if 'description' in field_mapping:
+            available_context.append(f"- Requirement has description: {field_mapping['description']}")
+        
+        if detected_structure.get('has_priority'):
+            available_context.append(f"- Priority information available: {field_mapping.get('priority')}")
+        
+        if detected_structure.get('has_acceptance_criteria'):
+            available_context.append(f"- Acceptance criteria available: {field_mapping.get('acceptance')}")
+        
+        if detected_structure.get('has_dependencies'):
+            available_context.append(f"- Dependencies tracked: {field_mapping.get('dependencies')}")
+        
+        context_note = "\n".join(available_context) if available_context else "Using generic SRS format"
+        
+        # Adaptive sections based on available data
+        preconditions_section = "PRECONDITIONS: [Setup steps required]" if include_preconditions else ""
+        test_data_section = "TEST DATA: [Specific input values]" if include_test_data else ""
+        
+        # Special handling based on detected fields
+        priority_guidance = ""
+        if detected_structure.get('has_priority'):
+            priority_guidance = " (consider requirement priority from SRS)"
+        
+        acceptance_guidance = ""
+        if detected_structure.get('has_acceptance_criteria'):
+            acceptance_guidance = "\n- Validate against acceptance criteria defined in requirement"
+        
+        dependency_guidance = ""
+        if detected_structure.get('has_dependencies'):
+            dependency_guidance = "\n- Consider dependency requirements in test setup"
+        
+        # Build adaptive prompt
+        prompt = f"""You are an expert SDET engineer. Generate {num_test_cases} comprehensive test case(s) for this requirement.
+
+SRS FORMAT CONTEXT:
+{context_note}
+
+REQUIREMENT TO TEST:
+{requirement_text}
+
+Test Types to Cover: {", ".join(test_types)}
+
+Format each test case as:
+TEST CASE ID: TC-{idx}
+TITLE: [Brief descriptive title]
+DESCRIPTION: [What functionality to test]{acceptance_guidance}
+{preconditions_section}{dependency_guidance}
+STEPS:
+1. [Clear step-by-step instructions]
+2. [Be specific and actionable]
+3. [Include expected behavior at each step]
+EXPECTED RESULT: [What should happen when test passes]
+{test_data_section}
+TEST TYPE: [Select from: {", ".join(test_types)}]
+PRIORITY: [High/Medium/Low based on requirement criticality{priority_guidance}]
+NOTES: [Any special considerations or dependencies]
+
+Generate test cases covering:
+- Happy path (positive scenarios)
+- Negative scenarios (invalid inputs, error conditions)
+- Edge cases and boundary conditions
+"""
+        
+        return prompt
+    
     def generate_test_cases(self, requirements, test_types, detail_level, 
                           include_test_data=True, include_preconditions=True, 
                           max_requirements=3, doc_processor=None):
@@ -107,8 +198,11 @@ Test Cases:
         
         # Check if RAG is available
         use_rag = doc_processor is not None and doc_processor.get_vector_store() is not None
+        detected_structure = doc_processor.detected_structure if doc_processor else {}
+        
         if use_rag:
             print("✅ Using RAG-based context retrieval for intelligent test generation")
+            print(f"📋 Adaptive to SRS format with fields: {', '.join(detected_structure.get('columns', []))}")
         else:
             print("⚠️ RAG not available, using direct generation")
         
@@ -134,12 +228,23 @@ Test Cases:
                         print(f"  → RAG retrieval warning: {e}")
                         rag_context = ""
                 
-                # Prepare prompt variables
-                preconditions_text = "Preconditions/Setup" if include_preconditions else "Preconditions: Not required"
-                test_data_text = "Test Data/Input Values" if include_test_data else "Test Data: As per requirement"
-                
-                # Create the full prompt with RAG context
-                prompt = f"""You are an expert SDET engineer. Generate {num_test_cases} comprehensive test case(s) for this requirement:
+                # Create adaptive prompt based on detected structure
+                if detected_structure:
+                    prompt = self._create_adaptive_prompt(
+                        detected_structure, 
+                        requirement_text + rag_context,
+                        test_types,
+                        num_test_cases,
+                        idx,
+                        include_preconditions,
+                        include_test_data
+                    )
+                else:
+                    # Fallback to generic prompt
+                    preconditions_text = "Preconditions/Setup" if include_preconditions else "Preconditions: Not required"
+                    test_data_text = "Test Data/Input Values" if include_test_data else "Test Data: As per requirement"
+                    
+                    prompt = f"""You are an expert SDET engineer. Generate {num_test_cases} comprehensive test case(s) for this requirement:
 
 REQUIREMENT TO TEST:
 {requirement_text}
